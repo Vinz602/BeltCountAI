@@ -1,0 +1,161 @@
+﻿<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>BeltCountCV</title>
+<style>
+*{box-sizing:border-box}body{background:#10161b;color:#eef4f6;font:16px system-ui;margin:5vw auto;padding:0 4%;max-width:1280px}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:24px}
+h1{font-size:24px;letter-spacing:-1px}span,strong{color:#62ebc5}button,select,.upload{color:inherit;background:#26323b;border:1px solid #394752;padding:10px 15px;border-radius:8px;font:inherit;cursor:pointer}
+button:hover,.upload:hover{border-color:#62ebc5}main{display:grid;grid-template-columns:3fr 1fr;gap:20px}
+article,aside{background:#192229;border:1px solid #303b43;border-radius:16px;padding:20px}
+canvas{width:100%;background:black;border-radius:9px;margin:16px 0}aside label,small{display:block;color:#afc0ca;margin:14px 0;font-size:14px}
+input,select{display:block;width:100%;accent-color:#62ebc5;margin-top:8px}input[hidden]{display:none}
+strong{font: bold 64px monospace}#toggle,.upload{background:#62ebc5;color:#10231e;font-weight:600}#status{margin-right:auto}p{line-height:1.6;color:#afc0ca}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+</style>
+<header><h1>BeltCount<span>CV</span></h1><small>Local video processing</small></header>
+<main><article>
+<nav><label class="upload">Open video<input hidden type="file" id="file" accept="video/*"></label><button id="camera">Webcam</button></nav>
+<canvas width="960" height="540" id="view"></canvas>
+<footer><span id="status" role="status">Ready</span><button id="toggle" disabled>Pause</button><button id="calibrate">Calibrate empty belt</button><button id="reset">Reset count</button></footer>
+<p>Orange indicates that coverage has reached the threshold. The first frame sets the background. If an item covers the line, click Calibrate empty belt when the line clears. Touching items may count as one.</p>
+</article><aside>
+<small>ITEMS COUNTED</small><strong id="total">0</strong>
+<label>Travel direction<select id="axis"><option>Horizontal ↔</option><option>Vertical ↕</option></select></label>
+<label>Detection<select id="tone"><option>Background change</option><option>Light on dark</option><option>Dark on light</option></select></label>
+<label>Line position<input type="range" id="pos" min="5" max="95" value="50"></label>
+<label>Line length<input type="range" id="len" min="5" max="100" value="22"></label>
+<label>Change / brightness threshold<input type="range" id="cut" max="255" value="42"></label>
+<label>Minimum coverage (%)<input type="range" id="coverage" min="1" value="20"></label>
+<small id="meter"></small><button id="save">Export CSV</button>
+</aside></main>
+
+<script>
+const $=id=>document.getElementById(id)
+const ctx=$('view').getContext('2d',{willReadFrequently:true})
+const video=document.createElement('video')
+video.muted=true
+video.playsInline=true
+let mode='',running=false,time=0,last=performance.now(),url,events=[],generation=0
+function gate(){
+ let armed=false,hits=0,clear=0
+ return (level,min)=>{
+  hits=level>=min?hits+1:0
+  clear=level<min*.7?clear+1:0
+  if(clear>=2) armed=true
+  if(armed&&hits>=2){armed=false;return true}
+  return false
+ }
+}
+let background=null,count=gate()
+function reset(){
+ events=[]
+ $('total').textContent=0
+ count=gate()
+}
+$('reset').onclick=reset
+$('calibrate').onclick=()=>{background=null;count=gate();draw(false)}
+for(const input of document.querySelectorAll('aside input,select')){
+ input.oninput=()=>{if(["axis","len","pos"].includes(input.id))background=null;count=gate();if(!running) draw(false)}
+}
+function draw(track){
+ if(video.readyState<2)return
+  ctx.drawImage(video,0,0,960,540)
+ const vertical=$('axis').selectedIndex===0
+ const length=Math.round((vertical?540:960)*$('len').value/100)
+ const center=vertical?350:480
+ const offset=Math.round((vertical?960:540)*$('pos').value/100)
+ const x=vertical?offset:Math.floor((960-length)/2)
+ const y=vertical?Math.min(540-length,Math.floor(center-length/2)):offset
+ const w=vertical?1:length,h=vertical?length:1
+ const data=ctx.getImageData(x,y,w,h).data
+ if(!background)background=data.slice()
+ let pixels=0
+ const adaptive=$('tone').selectedIndex===0, dark=$('tone').selectedIndex===2,threshold=+$('cut').value
+ for(let i=0;i<data.length;i+=4){
+  const brightness=.299*data[i]+.587*data[i+1]+.114*data[i+2]
+  if(adaptive?Math.max(...[0,1,2].map(k=>Math.abs(data[i+k]-background[i+k])))>=threshold:dark?brightness<threshold:brightness>=threshold)pixels++
+ }
+ const level=pixels*100/length,min=+$('coverage').value
+ if(track&&count(level,min)){
+  events.push(time.toFixed(3))
+  $('total').textContent=events.length
+ }
+ $('meter').textContent='Line coverage '+level.toFixed(1)+'%'
+ ctx.fillStyle=level>=min?'#ff893e':'#62ebc5'
+ ctx.fillRect(x-1,y-1,w+3,h+3)
+}
+function state(active,message){
+ running=active
+ $('toggle').textContent=active?'Pause':'Resume'
+ $('status').textContent=message
+ last=performance.now()
+}
+function frame(id){
+ if(id!==generation||!running)return
+ video.requestVideoFrameCallback((now,info)=>{
+  if(id!==generation||!running)return
+  time=info.mediaTime
+  draw(true)
+  frame(id)
+ })
+}
+async function play(){
+ const id=++generation
+ try{
+  await video.play()
+  if(id!==generation)return
+  state(true,mode+' running')
+  frame(id)
+ }catch{
+  if(id===generation)state(false,'Cannot play. Try an MP4 in Edge or Chrome.')
+ }
+}
+async function source(name,file){
+ const id=++generation
+ video.pause()
+ video.srcObject?.getTracks().forEach(t=>t.stop())
+ video.srcObject=null
+ video.removeAttribute('src')
+ video.load()
+ if(url) URL.revokeObjectURL(url)
+ $('toggle').disabled=false
+ mode=name;time=0;reset()
+ state(false,'Opening '+name)
+ background=null
+
+ if(file)video.src=url=URL.createObjectURL(file)
+ else{
+  try{
+   const stream=await navigator.mediaDevices.getUserMedia({video:true})
+   if(id!==generation){stream.getTracks().forEach(t=>t.stop());return}
+   video.srcObject=stream
+  }catch{if(id===generation)state(false,'Webcam unavailable. Check camera permission.');return}
+ }
+ play()
+}
+$('file').onchange=e=>{
+ const f=e.target.files[0]
+ if(f)source('Video',f)
+ e.target.value=''
+}
+$('camera').onclick=()=>source('Webcam')
+video.onended=()=>{if(video.ended){state(false,'Video finished');$('toggle').textContent='Replay'}}
+$('toggle').onclick=()=>{
+ if(running){generation++;video.pause();state(false,mode+' paused')}
+
+ else if(mode==='Webcam'&&!video.srcObject)source(mode)
+ else{if(video.ended){reset();video.currentTime=0}play()}
+}
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([['item,source,seconds',...events.map((t,i)=>[i+1,mode,t].join(','))].join('\r\n')],{type:'text/csv'}))
+ a.download='belt-count.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+
+ctx.fillStyle='#192229'
+ctx.fillRect(0,0,960,540)
+ctx.fillStyle='#62ebc5'
+ctx.font='32px system-ui'
+ctx.textAlign='center'
+ctx.fillText('Open a video or select Webcam',480,270)
+</script></html>
